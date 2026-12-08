@@ -41,8 +41,13 @@
         <section>
           <div class="section-head"><h2>Workload forecast</h2></div>
           <div class="card stack">
+            <div class="chips" id="term-filter" role="radiogroup" aria-label="Semester">
+              <input class="sr" type="radio" name="term" id="term-winter" value="winter"><label class="chip" for="term-winter">Winter</label>
+              <input class="sr" type="radio" name="term" id="term-spring" value="spring"><label class="chip" for="term-spring">Spring</label>
+            </div>
+
             <div>
-              <p class="small">Predicted study time</p>
+              <p class="small" id="forecast-label">Predicted study time</p>
               <p class="forecast"><span id="total-hours"></span> <span class="small">per week</span></p>
             </div>
 
@@ -53,6 +58,11 @@
 
             <p class="verdict" id="verdict"></p>
             <p class="small">A prediction, not a guarantee. The real app will learn from past students' workload data.</p>
+
+            <details>
+              <summary>How we calculate it</summary>
+              <p class="small">Each ECTS stands for about 25 hours of work. We spread a course's hours over the 13 teaching weeks and count a quarter of them as weekly study time. Then we add up the planned courses of the semester you chose.</p>
+            </details>
           </div>
         </section>
       </div>

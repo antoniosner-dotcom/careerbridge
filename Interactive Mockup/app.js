@@ -13,6 +13,9 @@ try {
 const DEGREE_ECTS = 240
 const HOURS_PER_ECTS = 25
 const TEACHING_WEEKS = 13
+// The full ECTS workload (25 h per ECTS over 13 weeks) gave unrealistic weekly hours,
+// so the forecast shows a quarter of it, the team's estimate of real weekly study time.
+const STUDY_SHARE = 0.25
 
 /* Saved student */
 
@@ -82,7 +85,7 @@ function electiveCourses(departmentId) {
 }
 
 function weeklyHours(course) {
-  return Number(((course.ects * HOURS_PER_ECTS) / TEACHING_WEEKS).toFixed(1))
+  return Number((((course.ects * HOURS_PER_ECTS) / TEACHING_WEEKS) * STUDY_SHARE).toFixed(1))
 }
 
 /* Placeholder results. The real app will get these from the recommendation algorithm. */
@@ -148,9 +151,13 @@ function alignment(levels) {
   return values.reduce((sum, v) => sum + v, 0) / values.length
 }
 
+/** "a", "a and b", "a, b and c". */
+function listText(items) {
+  return items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items.at(-1)}` : items[0]
+}
+
 function skillNames(course) {
-  const names = Object.keys(courseResult(course).boosts).map((id) => CB_DATA.skills[id])
-  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]
+  return listText(Object.keys(courseResult(course).boosts).map((id) => CB_DATA.skills[id]))
 }
 
 /* Student helpers */
@@ -213,8 +220,58 @@ function togglePlanned(id) {
   saveStudent()
 }
 
-function totalHours() {
-  return student.planned.reduce((sum, id) => sum + weeklyHours(courseById(id)), 0)
+/** Odd semesters run in winter, even ones in spring. A course offered in both counts in its main semester. */
+function termOf(course) {
+  return course.semester % 2 ? 'winter' : 'spring'
+}
+
+const TERM_NAMES = { winter: 'Winter', spring: 'Spring' }
+
+/**
+ * Weekly study hours of the planned courses in one term (winter or spring).
+ * Mandatory courses count here, unlike in the career fit.
+ */
+function termHours(term) {
+  return student.planned.map(courseById).filter((c) => termOf(c) === term).reduce((sum, c) => sum + weeklyHours(c), 0)
+}
+
+/** The term the workload forecast shows first: that of the earliest semester in the plan. */
+function firstTerm() {
+  const semesters = student.planned.map((id) => courseById(id).semester)
+  return semesters.length ? termOf({ semester: Math.min(...semesters) }) : 'winter'
+}
+
+/** Planned courses that count in the career fit: mandatory courses do not. */
+function plannedElectives() {
+  return student.planned.filter((id) => !isMandatory(courseById(id)))
+}
+
+/** Mandatory courses up to the student's year that they have not passed, for the Courses tab. */
+function mandatoryToTake() {
+  return coursesUpToYear(student.department, student.year).filter((c) => isMandatory(c) && !isCompleted(c.id))
+}
+
+/**
+ * Takes out of the plan every course that now has none of its prerequisites completed
+ * (one is enough, see isAvailable). Returns the courses it took out.
+ */
+function dropUnreachablePlanned() {
+  const dropped = student.planned.map(courseById).filter((c) => !isAvailable(c))
+  if (dropped.length) {
+    student.planned = student.planned.filter((id) => !dropped.some((c) => c.id === id))
+    saveStudent()
+  }
+  return dropped
+}
+
+/** Says under the page's Done button which planned courses left the plan, and why. */
+const droppedThisVisit = []
+function showDropped(dropped) {
+  const notice = $('#plan-notice')
+  if (!notice || !dropped.length) return
+  droppedThisVisit.push(...dropped.map((c) => c.name))
+  notice.textContent = `Removed from your plan: ${listText(droppedThisVisit)}. You no longer have any of the prerequisites.`
+  notice.hidden = false
 }
 
 function byMatch(a, b) {
@@ -237,7 +294,7 @@ function workloadFit(needed, available) {
   if (ratio >= 1.1) return { label: 'Comfortable', tone: 'good', text: `You would have about ${difference} hours to spare each week` }
   if (ratio >= 0.9 && available >= needed) return { label: 'Tight', tone: 'warn', text: `You would have only about ${difference} hours to spare each week` }
   if (ratio >= 0.9) return { label: 'Tight', tone: 'warn', text: `You would need about ${difference} more hours each week` }
-  return { label: 'Too much', tone: 'bad', text: `You would need about ${difference} more hours each week. Consider fewer courses.` }
+  return { label: 'Not enough time', tone: 'bad', text: `These courses need about ${difference} more hours a week than you have. Consider fewer courses this semester.` }
 }
 
 function skillBar(name, now, next, valueText) {
@@ -266,6 +323,47 @@ function recommendationCard(course) {
     </a>`
 }
 
+/** Lower case, without Greek or Latin accents, final sigma as σ: so "οικονομια" finds "Οικονομία". */
+function searchText(text) {
+  return text.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/ς/g, 'σ')
+}
+
+/** Whether a course matches a search by English name, Greek name or code. */
+function courseMatches(course, query) {
+  const q = searchText(query.trim())
+  return !q || [course.name, course.nameEl, course.code].some((text) => searchText(text ?? '').includes(q))
+}
+
+/** For the Compare "At a glance" box: whether the student can take the course yet. */
+function prerequisiteText(course) {
+  if (course.prerequisites.length === 0) return 'None needed'
+  return isAvailable(course) ? '<span class="status good">Met</span>' : '<span class="status warn">Not met</span>'
+}
+
+function semesterText(course) {
+  return (course.offeredSemesters ?? [course.semester]).map(ordinal).join('/')
+}
+
+/** Add or remove one compared course, like the button on the course page. */
+function planButton(course, letter) {
+  const planned = isPlanned(course.id)
+  if (!planned && !isAvailable(course)) return `<button class="btn locked" type="button" disabled>${letter} needs a prerequisite</button>`
+  return `<button class="btn${planned ? ' ghost' : ''}" type="button" data-plan="${course.id}">${planned ? `Remove ${letter} from plan` : `Add ${letter} to plan`}</button>`
+}
+
+/** A mandatory course on the Courses tab: no match score, as it is not a recommendation. */
+function mandatoryCard(course) {
+  const statuses = []
+  if (isPlanned(course.id)) statuses.push('<span class="status good">In your plan</span>')
+  if (!isAvailable(course)) statuses.push('<span class="status warn">Needs a prerequisite</span>')
+  return `
+    <a class="card" href="${courseUrl(course.id)}">
+      <h3>${course.name}</h3>
+      <p class="meta">${guideLine(course)} · Mandatory</p>
+      ${statuses.length ? `<p class="statuses">${statuses.join('')}</p>` : ''}
+    </a>`
+}
+
 /** The completed-course ticks, grouped by semester, for setup step 2 and the "Your courses" page. */
 function courseChecklist() {
   const list = $('#course-groups')
@@ -280,7 +378,7 @@ function courseChecklist() {
       const group = courses.filter((c) => c.semester === semester)
       const mandatoryCount = group.filter(isMandatory).length
       const semesterKind = mandatoryCount === group.length ? 'Mandatory' : mandatoryCount ? 'Mandatory and elective options' : 'Electives'
-      const rows = group.map((c) => `<label class="check"><input type="checkbox" value="${c.id}" ${isCompleted(c.id) ? 'checked' : ''}><span class="check-course"><span>${c.name}</span><small>${courseKind(c)}</small></span></label>`)
+      const rows = group.map((c) => `<label class="check" data-course="${c.id}"><input type="checkbox" value="${c.id}" ${isCompleted(c.id) ? 'checked' : ''}><span class="check-course"><span>${c.name}</span><small>${courseKind(c)}</small></span></label>`)
       return `<section class="card semester-group" data-semester="${semester}"><div class="semester-head"><h3>${ordinal(semester)} semester · ${semesterKind}</h3><button class="select-all" type="button" data-semester="${semester}">Select all</button></div>${rows.join('')}</section>`
     })
     .join('')
@@ -289,7 +387,7 @@ function courseChecklist() {
   }
   const syncSelectAllButtons = () => {
     list.querySelectorAll('.semester-group').forEach((section) => {
-      const inputs = [...section.querySelectorAll('input[type="checkbox"]')]
+      const inputs = [...section.querySelectorAll('.check:not(.filtered-out) input')]
       const button = section.querySelector('.select-all')
       const allSelected = inputs.length > 0 && inputs.every((input) => input.checked)
       button.textContent = allSelected ? 'Deselect all' : 'Select all'
@@ -302,19 +400,76 @@ function courseChecklist() {
     const ticked = [...list.querySelectorAll('input:checked')].map((input) => input.value)
     student.completed = [...student.completed.filter((id) => !shown.has(id)), ...ticked]
     saveStudent()
+    showDropped(dropUnreachablePlanned())
     syncSelectAllButtons()
   }
   list.onchange = saveVisibleCourses
   list.onclick = (event) => {
     const button = event.target.closest('.select-all')
     if (!button) return
+    // While searching, "Select all" acts on the courses the search shows.
     const section = button.closest('.semester-group')
-    const inputs = [...section.querySelectorAll('input[type="checkbox"]')]
+    const inputs = [...section.querySelectorAll('.check:not(.filtered-out) input')]
     const allSelected = inputs.length > 0 && inputs.every((input) => input.checked)
     inputs.forEach((input) => { input.checked = !allSelected })
     saveVisibleCourses()
   }
   syncSelectAllButtons()
+
+  // Rows that do not match are hidden with a class rather than display: none,
+  // so the CSS "courses selected" counter still counts their ticks.
+  const search = $('#course-search')
+  const noMatch = $('#course-no-match')
+  search.oninput = () => {
+    let shown = 0
+    list.querySelectorAll('.semester-group').forEach((section) => {
+      let shownHere = 0
+      section.querySelectorAll('.check').forEach((row) => {
+        const match = courseMatches(courseById(row.dataset.course), search.value)
+        row.classList.toggle('filtered-out', !match)
+        if (match) shownHere++
+      })
+      section.classList.toggle('filtered-out', shownHere === 0)
+      shown += shownHere
+    })
+    noMatch.hidden = shown > 0 || courses.length === 0
+    noMatch.textContent = `No course matches "${search.value.trim()}".`
+    syncSelectAllButtons()
+  }
+  search.oninput()
+}
+
+/** What setup step 1 still needs. Every field is required, the name included. */
+function missingProfile() {
+  const missing = []
+  if (!student.name) missing.push('name')
+  if (!student.department) missing.push('department')
+  if (!student.year) missing.push('year of study')
+  return missing
+}
+
+/**
+ * Keeps a setup step's Continue link (#continue) locked until missing() is empty,
+ * and says under it what is still missing.
+ */
+function requireBeforeContinue(missing, message = (gaps) => `Add your ${listText(gaps)} to continue.`) {
+  const link = $('#continue')
+  const hint = $('#continue-hint')
+  const update = () => {
+    const gaps = missing()
+    const locked = gaps.length > 0
+    link.classList.toggle('locked', locked)
+    link.setAttribute('aria-disabled', String(locked))
+    hint.hidden = !locked
+    hint.textContent = locked ? message(gaps) : ''
+  }
+  link.addEventListener('click', (event) => {
+    if (missing().length) event.preventDefault()
+  })
+  // Field handlers save first; these document-level listeners run after them.
+  document.addEventListener('input', update)
+  document.addEventListener('change', update)
+  update()
 }
 
 /** The name field, for setup step 1 and the "Your details" page reached from Home. */
@@ -335,12 +490,62 @@ function yearChoice() {
       // Ticks after the new year are kept, not removed, in case the student is only checking.
       student.year = Number(input.value)
       saveStudent()
+      // Ticks after the new year stop counting, so a planned course can lose its prerequisites.
+      showDropped(dropUnreachablePlanned())
     })
   }
 }
 
+/**
+ * The "I'm not sure yet" quiz. Each answer points to a few skills. A career scores points for every
+ * picked skill it needs, more for the skills it needs most (first in its list in data.js).
+ * An indicative suggestion only: the real algorithm comes later.
+ */
+const CAREER_QUIZ = [
+  {
+    question: 'Which task do you enjoy most?',
+    answers: [
+      { text: 'Building things with code', skills: ['programming', 'software-engineering', 'web-development'] },
+      { text: 'Finding patterns in numbers', skills: ['statistics', 'data-analysis', 'mathematics'] },
+      { text: 'Understanding people and markets', skills: ['marketing', 'user-experience', 'business-analysis'] },
+      { text: 'Organising plans and people', skills: ['project-management', 'leadership', 'strategy'] },
+    ],
+  },
+  {
+    question: 'Which subject have you liked most so far?',
+    answers: [
+      { text: 'Programming and computer systems', skills: ['programming', 'systems', 'networking', 'algorithms'] },
+      { text: 'Mathematics and statistics', skills: ['mathematics', 'statistics', 'machine-learning'] },
+      { text: 'Economics and finance', skills: ['finance', 'strategy'] },
+      { text: 'Management and marketing', skills: ['marketing', 'business-analysis', 'operations'] },
+    ],
+  },
+  {
+    question: 'Where do you see yourself working?',
+    answers: [
+      { text: 'A tech team building products', skills: ['software-engineering', 'product-management', 'cybersecurity', 'data-engineering'] },
+      { text: 'An analytics team', skills: ['data-analysis', 'business-intelligence', 'databases'] },
+      { text: "Consulting or a company's management", skills: ['strategy', 'business-analysis', 'operations', 'optimisation'] },
+      { text: 'Research or the public sector', skills: ['statistics', 'mathematics', 'finance'] },
+    ],
+  },
+]
+
+/** The department's career that best fits the picked skills. Ties go to the first in data.js. */
+function suggestedCareer(pickedSkills) {
+  const score = (career) =>
+    pickedSkills.reduce((sum, skill) => {
+      const rank = career.skills.indexOf(skill)
+      return rank < 0 ? sum : sum + 6 - rank
+    }, 0)
+  return careersFor(student.department).reduce((best, career) => (score(career) > score(best) ? career : best))
+}
+
+/** The pages that open the quiz, which it returns to. */
+const QUIZ_RETURN_PAGES = ['setup-career.html', 'my-career.html']
+
 /** The career goal choices, for setup step 3 and the "Your career goal" page reached from Home. */
-function careerChoices() {
+function careerChoices(thisPage) {
   const list = $('#career-list')
   const careers = careersFor(student.department)
   if (!careers.length) {
@@ -358,7 +563,11 @@ function careerChoices() {
         </label>
       </div>`,
     )
-    .join('')
+    .join('') + `
+      <a class="choice choice-link" href="career-quiz.html?from=${thisPage}">
+        <strong>I'm not sure yet</strong>
+        <span class="muted">Answer 3 quick questions and we suggest a goal.</span>
+      </a>`
   list.addEventListener('change', (event) => {
     student.career = event.target.value
     saveStudent()
@@ -379,33 +588,127 @@ const pages = {
         student.department = input.value
         student.completed = []
         student.planned = []
+        student.compare = { a: '', b: '' }
         student.career = ''
         saveStudent()
       })
     }
+    requireBeforeContinue(missingProfile)
   },
 
   // Name and year only: changing department would clear the record and plan, so it stays in setup.
   myProfile() {
     nameField()
     yearChoice()
+    // The count follows the year: ticks after the chosen year do not count.
+    const showCount = () => {
+      $('#my-courses').textContent = `Your completed courses · ${completedCourses().length}`
+    }
+    document.addEventListener('change', showCount)
+    showCount()
   },
 
   setupCourses() {
+    // Setup cannot be skipped: without step 1 there is no course list to show.
+    if (missingProfile().length) {
+      location.replace('setup-profile.html')
+      return
+    }
     courseChecklist()
   },
 
   myCourses() {
+    // Opened from the Courses tab or from the profile page, and returns there.
+    const from = new URLSearchParams(location.search).get('from')
+    if (from === 'my-profile.html') {
+      $('#courses-back').href = from
+      $('#courses-back').setAttribute('aria-label', 'Back to your details')
+      $('#courses-done').href = from
+    }
     $('#courses-subtitle').textContent = student.year ? `Up to your ${ordinal(student.year)} year` : 'Choose your department and year first'
     courseChecklist()
   },
 
   setupCareer() {
-    careerChoices()
+    if (missingProfile().length) {
+      location.replace('setup-profile.html')
+      return
+    }
+    careerChoices('setup-career.html')
+    requireBeforeContinue(() => (currentCareer() ? [] : ['career goal']))
   },
 
   myCareer() {
-    careerChoices()
+    careerChoices('my-career.html')
+  },
+
+  careerQuiz() {
+    if (missingProfile().length) {
+      location.replace('setup-profile.html')
+      return
+    }
+    const from = new URLSearchParams(location.search).get('from')
+    const returnPage = QUIZ_RETURN_PAGES.includes(from) ? from : QUIZ_RETURN_PAGES[0]
+    $('#quiz-back').href = returnPage
+    const link = $('#continue')
+    link.href = returnPage
+
+    // Each question takes one or more answers. They last only while the quiz is open;
+    // only the accepted goal is saved.
+    $('#quiz-questions').innerHTML = CAREER_QUIZ.map(
+      (item, q) => `
+      <fieldset class="quiz-question">
+        <legend class="label">${q + 1}. ${item.question} <span class="quiz-hint">Pick one or more</span></legend>
+        <div class="stack">
+          ${item.answers
+            .map(
+              (answer, a) => `
+            <div>
+              <input class="sr" type="checkbox" name="q${q}" id="q${q}-${a}" value="${a}">
+              <label class="choice multi" for="q${q}-${a}"><strong>${answer.text}</strong></label>
+            </div>`,
+            )
+            .join('')}
+        </div>
+      </fieldset>`,
+    ).join('')
+
+    /** The ticked answers of question q, as answer indexes. */
+    const picked = (q) => [...document.querySelectorAll(`input[name="q${q}"]:checked`)].map((input) => Number(input.value))
+    const unanswered = () => CAREER_QUIZ.map((_, q) => q).filter((q) => picked(q).length === 0)
+
+    let suggestion
+    const result = $('#quiz-result')
+    $('#quiz-questions').addEventListener('change', () => {
+      if (unanswered().length) {
+        // A question was left with no answer: no suggestion until it has one again.
+        suggestion = undefined
+        result.hidden = true
+        return
+      }
+      // Every ticked answer adds its skills, so a skill picked twice counts twice.
+      const skills = CAREER_QUIZ.flatMap((item, q) => picked(q).flatMap((a) => item.answers[a].skills))
+      suggestion = suggestedCareer(skills)
+      result.innerHTML = `
+        <p class="small">Suggested goal for you</p>
+        <h3>${suggestion.name}</h3>
+        <p class="rec-why">${suggestion.description}</p>
+        <p class="small">Based on your answers. You can change your goal any time.</p>`
+      // Scroll to the suggestion only when it first appears, not on every later tick.
+      if (result.hidden) {
+        result.hidden = false
+        result.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      }
+    })
+    link.addEventListener('click', () => {
+      if (!suggestion) return
+      student.career = suggestion.id
+      saveStudent()
+    })
+    requireBeforeContinue(
+      unanswered,
+      (gaps) => (gaps.length === CAREER_QUIZ.length ? 'Answer the 3 questions to see a suggestion.' : `${gaps.length} more ${gaps.length === 1 ? 'question' : 'questions'} to go.`),
+    )
   },
 
   home() {
@@ -423,9 +726,12 @@ const pages = {
       return
     }
     const today = todayLevels()
-    const withPlan = levelsWith(student.planned)
+    // Mandatory courses do not count in the career fit.
+    const electives = plannedElectives()
+    const withPlan = levelsWith(electives)
     const ects = completedCourses().reduce((sum, id) => sum + courseById(id).ects, 0)
-    const hours = totalHours()
+    const term = firstTerm()
+    const hours = termHours(term)
     const now = Math.round(alignment(today))
 
     const name = student.name || 'Student'
@@ -480,8 +786,8 @@ const pages = {
     $('#skills-title').textContent = `Skills for ${career.name}`
     $('#fit-now').textContent = `${now}%`
     $('#fit-gain').textContent = `${Math.round(alignment(withPlan))}% with your plan`
-    $('#fit-gain').hidden = student.planned.length === 0
-    $('#goal-text').textContent = student.planned.length
+    $('#fit-gain').hidden = electives.length === 0
+    $('#goal-text').textContent = electives.length
       ? `Share of the skills ${career.name} roles need that your completed courses cover`
       : `Share of the skills ${career.name} roles need that your completed courses cover. Add courses to your plan to raise it.`
     $('#stat-completed').textContent = completedCourses().length
@@ -496,6 +802,8 @@ const pages = {
       .join('')
     $('#top-picks').innerHTML = recommendations().now.slice(0, 2).map(recommendationCard).join('')
 
+    // The same semester the Path forecast shows first.
+    if (student.planned.length) $('#workload-title').textContent = `${TERM_NAMES[term]} semester workload`
     $('#workload-value').innerHTML = hours ? `${hoursText(hours)}<small>per week</small>` : '–'
     $('#workload-text').textContent = hours ? 'See if your plan fits the time you have' : 'Your plan is empty. Add courses to see a forecast.'
   },
@@ -506,6 +814,11 @@ const pages = {
       return
     }
     const { now, later } = recommendations()
+    // Unpassed mandatory courses, outside the recommendations, so they can go in the plan too.
+    const mandatory = mandatoryToTake()
+    document.querySelectorAll('.mandatory, #f-mandatory, [for="f-mandatory"]').forEach((el) => { el.hidden = !mandatory.length })
+    $('#mandatory-title').textContent = `Mandatory · ${mandatory.length}`
+    $('#mandatory-list').innerHTML = mandatory.map(mandatoryCard).join('')
     $('#career-subtitle').textContent = `For your ${currentCareer().name} goal`
     $('#my-courses').textContent = `Your completed courses · ${completedCourses().length}`
     $('#now-title').textContent = `Available now · ${now.length}`
@@ -540,33 +853,41 @@ const pages = {
 
       $('#course-body').innerHTML = `
         <div class="stack">
-          <p class="meta">${guideLine(course)} · ${courseKind(course)} ·${hoursText(weeklyHours(course))}/wk</p>
+          <p class="meta">${guideLine(course)} · ${courseKind(course)} · ${hoursText(weeklyHours(course))}/wk</p>
           ${planned ? '<p class="statuses"><span class="status good">In your plan</span></p>' : ''}
           ${course.summary ? `<p>${course.summary}</p>` : ''}
         </div>
 
-        <section class="card">
-          <div class="rec-top">
-            <h3>Why this course</h3>
-            <p class="match">${result.match}%<small>match</small></p>
-          </div>
-          <p class="rec-why">It builds ${skillNames(course)}, skills that ${currentCareer().name} roles need.${available ? '' : ' You need a prerequisite first.'}</p>
-        </section>
+        ${
+          // Mandatory courses are not recommendations and do not count in the career fit.
+          isMandatory(course)
+            ? `<section class="card">
+                <h3>A mandatory course</h3>
+                <p class="rec-why">Every student of your department takes it. In your plan it counts in the workload forecast, not in your career fit.${available ? '' : ' You need a prerequisite first.'}</p>
+              </section>`
+            : `<section class="card">
+                <div class="rec-top">
+                  <h3>Why this course</h3>
+                  <p class="match">${result.match}%<small>match</small></p>
+                </div>
+                <p class="rec-why">It builds ${skillNames(course)}, skills that ${currentCareer().name} roles need.${available ? '' : ' You need a prerequisite first.'}</p>
+              </section>
 
-        <section>
-          <div class="section-head"><h2>Effect on your skills</h2></div>
-          <div class="card stack">
-            <div class="skills">
-              ${Object.entries(result.boosts)
-                .map(([id, boost]) => {
-                  const after = Math.min(100, today[id] + boost)
-                  return skillBar(CB_DATA.skills[id], today[id], after, `${today[id]}% → ${after}%`)
-                })
-                .join('')}
-            </div>
-            <p class="legend"><span class="key">Today</span><span class="key next">After this course</span></p>
-          </div>
-        </section>
+              <section>
+                <div class="section-head"><h2>Effect on your skills</h2></div>
+                <div class="card stack">
+                  <div class="skills">
+                    ${Object.entries(result.boosts)
+                      .map(([id, boost]) => {
+                        const after = Math.min(100, today[id] + boost)
+                        return skillBar(CB_DATA.skills[id], today[id], after, `${today[id]}% → ${after}%`)
+                      })
+                      .join('')}
+                  </div>
+                  <p class="legend"><span class="key">Today</span><span class="key next">After this course</span></p>
+                </div>
+              </section>`
+        }
 
         <section>
           <div class="section-head"><h2>Prerequisites</h2></div>
@@ -591,7 +912,8 @@ const pages = {
             : ''
         }`
 
-      // A planned course can always be removed, even if a prerequisite was unticked since.
+      // A planned course can always be removed. One that loses all its prerequisites leaves the plan
+      // on its own (dropUnreachablePlanned), so "locked" applies only to courses not in the plan.
       const action = $('#plan-action')
       const locked = !available && !planned
       action.disabled = locked
@@ -612,29 +934,44 @@ const pages = {
   compare() {
     const career = currentCareer()
     if (!career) {
-      $('#pick-a').innerHTML = '<option value="">Choose a career goal first</option>'
-      $('#pick-b').innerHTML = '<option value="">Choose a career goal first</option>'
       $('#comparison').innerHTML = '<p class="empty-hint">Complete your profile and choose a career goal before comparing courses.</p>'
       return
     }
-    const { now, later } = recommendations()
-    const ids = [...new Set([...now, ...later].map((c) => c.id).concat(student.planned))]
-    const params = new URLSearchParams(location.search)
-    const requested = params.get('a')
-    if (courseById(requested) && !ids.includes(requested)) ids.unshift(requested)
-    let a = ids.includes(requested) ? requested : ''
-    let b = ''
+    // "Compare" on a course page brings that course in as course A.
+    const requested = new URLSearchParams(location.search).get('a')
+    if (courseById(requested)?.department === student.department) {
+      student.compare.a = requested
+      saveStudent()
+      try {
+        // So a reload does not bring the course back after the student changes or clears it.
+        history.replaceState(null, '', 'compare.html')
+      } catch {
+        // Some browsers refuse this for pages opened from disk (file://). The page works the same.
+      }
+    }
 
-    const options = `<option value="">Choose a course</option>${ids.map((id) => `<option value="${id}">${courseById(id).name}</option>`).join('')}`
-    const pickA = $('#pick-a')
-    const pickB = $('#pick-b')
-    pickA.innerHTML = options
-    pickB.innerHTML = options
-    pickA.value = a || ''
-    pickB.value = b
+    // Each slot opens the All courses page to choose its course.
+    const renderSlots = () => {
+      $('#compare-slots').innerHTML = ['a', 'b']
+        .map((slot) => {
+          const course = courseById(student.compare[slot])
+          return `<a class="card pick-slot" href="all-courses.html?pick=${slot}">
+            <span class="pick-letter">${slot.toUpperCase()}</span>
+            <span class="pick-main">${
+              course
+                ? `<strong>${course.name}</strong><span class="meta">${guideLine(course)}</span>`
+                : '<strong class="muted">Choose a course</strong>'
+            }</span>
+          </a>`
+        })
+        .join('')
+      $('#compare-clear').hidden = !student.compare.a && !student.compare.b
+    }
 
     const render = () => {
-      if (!a || !b) {
+      renderSlots()
+      const { a, b } = student.compare
+      if (!courseById(a) || !courseById(b)) {
         $('#comparison').innerHTML = '<p class="empty-hint">Choose two courses to compare their skills.</p>'
         return
       }
@@ -680,6 +1017,22 @@ const pages = {
         </div>
 
         <section>
+          <div class="section-head"><h2>At a glance</h2></div>
+          <div class="card stack">
+            <table class="glance">
+              <thead><tr><th scope="col"><span class="sr">Fact</span></th><th scope="col">A</th><th scope="col">B</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">Study time</th><td>${hoursText(weeklyHours(courseA))}/wk</td><td>${hoursText(weeklyHours(courseB))}/wk</td></tr>
+                <tr><th scope="row">ECTS</th><td>${courseA.ects}</td><td>${courseB.ects}</td></tr>
+                <tr><th scope="row">Prerequisites</th><td>${prerequisiteText(courseA)}</td><td>${prerequisiteText(courseB)}</td></tr>
+                <tr><th scope="row">Semester</th><td>${semesterText(courseA)}</td><td>${semesterText(courseB)}</td></tr>
+              </tbody>
+            </table>
+            <div class="glance-actions">${planButton(courseA, 'A')}${planButton(courseB, 'B')}</div>
+          </div>
+        </section>
+
+        <section>
           <div class="section-head"><h2>Skill by skill</h2></div>
           <div class="card stack">
             ${skillIds
@@ -696,23 +1049,113 @@ const pages = {
         </section>`
     }
 
-    pickA.addEventListener('change', () => {
-      a = pickA.value
+    $('#comparison').addEventListener('click', (event) => {
+      const id = event.target.closest('[data-plan]')?.dataset.plan
+      if (!id) return
+      togglePlanned(id)
       render()
     })
-    pickB.addEventListener('change', () => {
-      b = pickB.value
+    $('#compare-clear').addEventListener('click', () => {
+      student.compare = { a: '', b: '' }
+      saveStudent()
       render()
+    })
+    render()
+  },
+
+  /**
+   * Every course of the department. Opened from the Courses tab to browse (a card opens the course),
+   * or from Compare with ?pick=a or ?pick=b to choose that course (a card fills the slot).
+   */
+  allCourses() {
+    if (!currentCareer()) {
+      location.replace('setup-profile.html')
+      return
+    }
+    const requestedPick = new URLSearchParams(location.search).get('pick')
+    const pick = ['a', 'b'].includes(requestedPick) ? requestedPick : ''
+    const other = pick === 'a' ? 'b' : 'a'
+    const courses = CB_DATA.courses.filter((c) => c.department === student.department)
+    const semesters = [...new Set(courses.map((c) => c.semester))].sort((a, b) => a - b)
+
+    if (pick) {
+      $('#all-title').textContent = `Choose course ${pick.toUpperCase()}`
+      $('#all-back').href = 'compare.html'
+      $('#all-back').setAttribute('aria-label', 'Back to compare')
+    }
+    $('#all-subtitle').textContent = `${departmentName()} · ${courses.length} courses`
+    $('#semester-filter').innerHTML =
+      '<input class="sr" type="radio" name="semester" id="s-all" value="" checked><label class="chip" for="s-all">All</label>' +
+      semesters.map((s) => `<input class="sr" type="radio" name="semester" id="s-${s}" value="${s}"><label class="chip" for="s-${s}">${ordinal(s)}</label>`).join('')
+
+    const card = (course) => {
+      const done = isCompleted(course.id)
+      const taken = pick && student.compare[other] === course.id
+      const statuses = []
+      if (done) statuses.push('<span class="status good">Completed</span>')
+      if (taken) statuses.push(`<span class="status">Already course ${other.toUpperCase()}</span>`)
+      if (!done && isPlanned(course.id)) statuses.push('<span class="status good">In your plan</span>')
+      if (!done && !isAvailable(course)) statuses.push('<span class="status warn">Needs a prerequisite</span>')
+      const body = `
+        <h3>${course.name}</h3>
+        <p class="small">${course.nameEl}</p>
+        <p class="meta">${guideLine(course)} · ${courseKind(course)}</p>
+        ${statuses.length ? `<p class="statuses">${statuses.join('')}</p>` : ''}`
+      // A passed course is shown for reference only: it cannot be opened or compared.
+      if (done || taken) return `<div class="card course-row is-done">${body}</div>`
+      if (pick) return `<button class="card course-row" type="button" data-pick="${course.id}">${body}</button>`
+      return `<a class="card course-row" href="${courseUrl(course.id)}">${body}</a>`
+    }
+
+    const render = () => {
+      const query = $('#course-search').value
+      const semester = Number(document.querySelector('input[name="semester"]:checked').value)
+      const type = document.querySelector('input[name="type"]:checked').value
+      const shown = courses.filter(
+        (c) => courseMatches(c, query) && (!semester || c.semester === semester) && (!type || courseKind(c) === type),
+      )
+      const groups = semesters
+        .map((s) => {
+          // Passed courses go last in their semester.
+          const group = shown.filter((c) => c.semester === s).sort((x, y) => isCompleted(x.id) - isCompleted(y.id))
+          if (!group.length) return ''
+          return `<section>
+            <div class="section-head"><h2>${ordinal(s)} semester · ${group.length}</h2></div>
+            <div class="stack">${group.map(card).join('')}</div>
+          </section>`
+        })
+        .join('')
+      $('#all-list').innerHTML = groups || '<p class="empty-hint">No course matches these filters.</p>'
+    }
+
+    $('#course-search').addEventListener('input', render)
+    document.querySelector('main').addEventListener('change', render)
+    $('#all-list').addEventListener('click', (event) => {
+      const button = event.target.closest('[data-pick]')
+      if (!button) return
+      student.compare[pick] = button.dataset.pick
+      saveStudent()
+      location.href = 'compare.html'
     })
     render()
   },
 
   plan() {
     const slider = $('#hours')
+    // The forecast covers one semester at a time: winter (odd semesters) or spring (even ones).
+    let term = firstTerm()
 
     const renderForecast = () => {
-      const fit = workloadFit(totalHours(), student.weeklyHours)
+      const hours = termHours(term)
+      document.querySelectorAll('input[name="term"]').forEach((input) => { input.checked = input.value === term })
+      $('#forecast-label').textContent = `Predicted study time · ${TERM_NAMES[term]} semester`
+      $('#total-hours').textContent = hoursText(hours)
       $('#hours-value').textContent = `${student.weeklyHours} h`
+      if (!hours) {
+        $('#verdict').innerHTML = `<span>No courses in your plan for the ${term} semester.</span>`
+        return
+      }
+      const fit = workloadFit(hours, student.weeklyHours)
       $('#verdict').innerHTML = `<span class="status ${fit.tone}">${fit.label}</span><span>${fit.text}</span>`
     }
 
@@ -723,7 +1166,8 @@ const pages = {
       if (empty) return
 
       const now = Math.round(alignment(todayLevels()))
-      const withPlan = Math.round(alignment(levelsWith(student.planned)))
+      // Mandatory courses do not count in the career fit, only in the workload.
+      const withPlan = Math.round(alignment(levelsWith(plannedElectives())))
       $('#fit-title').textContent = `${currentCareer().name} skills with this plan`
       $('#fit-next').textContent = `${withPlan}%`
       $('#fit-text').textContent = `Up from ${now}% today`
@@ -744,9 +1188,13 @@ const pages = {
           <ul class="rows">${rows}</ul>
         </details>`
       }).join('')
-      $('#total-hours').textContent = hoursText(totalHours())
       renderForecast()
     }
+
+    $('#term-filter').addEventListener('change', (event) => {
+      term = event.target.value
+      renderForecast()
+    })
 
     $('#plan-list').addEventListener('click', (event) => {
       const id = event.target.dataset.remove

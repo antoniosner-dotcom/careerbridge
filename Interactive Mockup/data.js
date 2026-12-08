@@ -13,6 +13,8 @@ const CB_DATA = {
     completed: [],
     planned: [],
     weeklyHours: 30,
+    // The two courses on the Compare tab, kept between pages until the student clears them.
+    compare: { a: '', b: '' },
   },
 
   departments: [

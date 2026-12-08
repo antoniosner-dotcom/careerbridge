@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>All courses · CareerBridge</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="data.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body data-page="allCourses">
+  <div class="phone">
+    <header class="top">
+      <a class="back" id="all-back" href="recommendations.html" aria-label="Back to courses"></a>
+      <div>
+        <h1 id="all-title">All courses</h1>
+        <p id="all-subtitle"></p>
+      </div>
+    </header>
+    <main class="screen">
+      <div class="content">
+        <label class="field">Search courses
+          <input type="search" id="course-search" placeholder="Name in English or Greek, or code" autocomplete="off">
+        </label>
+
+        <div>
+          <p class="label">Semester</p>
+          <div class="chips" id="semester-filter"></div>
+        </div>
+
+        <div>
+          <p class="label">Type</p>
+          <div class="chips" id="type-filter">
+            <input class="sr" type="radio" name="type" id="t-all" value="" checked><label class="chip" for="t-all">All</label>
+            <input class="sr" type="radio" name="type" id="t-mandatory" value="Mandatory"><label class="chip" for="t-mandatory">Mandatory</label>
+            <input class="sr" type="radio" name="type" id="t-elective" value="Elective"><label class="chip" for="t-elective">Elective</label>
+          </div>
+        </div>
+
+        <div class="content-flow" id="all-list"></div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

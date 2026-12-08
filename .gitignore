@@ -1,6 +1,7 @@
-# Only folders listed below are tracked. To add another one later,
+# Only the files and folders listed below are tracked. To add another one later,
 # add a line like: !careerbridge/
 /*
 !.gitignore
 !README.md
 !Interactive Mockup/
+!CareerBridge - Report HW2.pdf

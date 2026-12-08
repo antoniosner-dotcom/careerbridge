@@ -22,9 +22,16 @@
 
         <div class="chips">
           <input class="sr" type="radio" name="filter" id="f-all" checked><label class="chip" for="f-all">All</label>
+          <input class="sr" type="radio" name="filter" id="f-mandatory"><label class="chip" for="f-mandatory">Mandatory</label>
           <input class="sr" type="radio" name="filter" id="f-now"><label class="chip" for="f-now">Available now</label>
           <input class="sr" type="radio" name="filter" id="f-later"><label class="chip" for="f-later">Unlock later</label>
         </div>
+
+        <section class="mandatory">
+          <div class="section-head"><h2 id="mandatory-title">Mandatory</h2></div>
+          <p class="muted">Not passed yet, up to your year. They do not count in your career fit.</p>
+          <div class="stack" id="mandatory-list"></div>
+        </section>
 
         <section class="now">
           <div class="section-head"><h2 id="now-title">Available now</h2></div>
@@ -35,6 +42,8 @@
           <div class="section-head"><h2 id="later-title">Unlock later</h2></div>
           <div class="stack" id="later-list"></div>
         </section>
+
+        <a class="btn ghost" href="all-courses.html">Browse all courses</a>
 
         <details class="card">
           <summary>How does the match score work?</summary>
